@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { found, invalid, parse } from './common.js';
 import { materialGroups, PaperService } from './paper.service.js';
 import type { QuestionView } from './question.service.js';
-import { MistakeService } from './mistake.service.js';
+import { MistakeService, type MistakeHistory } from './mistake.service.js';
 
 type PaperView = Awaited<ReturnType<PaperService['get']>>;
 type Item = PaperView['sections'][number]['items'][number];
@@ -26,9 +26,23 @@ export class SessionService {
     if (!state.items) conflict('Session snapshot unavailable');
     return { row, state };
   }
-  async get(id: string) {
+  private async mistakeRecordIds() {
+    const ids = new Set<string>();
+    for (const { history_json } of await this.repositories.mistakes.list()) {
+      for (const { study_record_id } of JSON.parse(history_json) as MistakeHistory[]) ids.add(study_record_id);
+    }
+    return ids;
+  }
+  async list() {
+    const sessions = await this.repositories.studySessions.list();
+    if (!sessions.length) return [];
+    const mistakeRecordIds = await this.mistakeRecordIds();
+    return Promise.all(sessions.map(row => this.get(row.id, mistakeRecordIds)));
+  }
+  async get(id: string, mistakeRecordIds?: ReadonlySet<string>) {
     const { row, state } = await this.load(id);
-    const records = await this.repositories.studySessions.listRecords(id);
+    const records = row.mode === 'exam' && row.status !== 'completed' ? [] : await this.repositories.studySessions.listRecords(id);
+    const included = records.length ? mistakeRecordIds ?? await this.mistakeRecordIds() : undefined;
     const { state_json, ...fields } = row;
     const reveal = (q: QuestionView, complete: boolean) => {
       if (complete) return q;
@@ -45,8 +59,8 @@ export class SessionService {
       items: state.items.map(item => ({ id: item.id, source_question_id: item.source_question_id,
         source_version: item.source_version, question: reveal(item.question, row.status === 'completed' ||
           (row.mode === 'practice' && records.some(r => r.question_id === item.question.id))) })),
-      records: row.mode === 'exam' && row.status !== 'completed' ? [] : records.map(r => ({ ...r,
-        answer: JSON.parse(r.user_answer_json), locked: true })), daily_metrics: state.daily_metrics };
+      records: records.map(r => ({ ...r, answer: JSON.parse(r.user_answer_json), locked: true,
+        in_mistakes: included?.has(r.id) ?? false })), daily_metrics: state.daily_metrics };
   }
   async start(input: Record<string, unknown>) {
     const data = parse(z.strictObject({ paper_id: IdSchema, mode: z.enum(['practice', 'exam']),
@@ -126,9 +140,10 @@ export class SessionService {
       question_id: item.question.id, attempt_index: attempt, user_answer_json: JSON.stringify(answer),
       score: result.isGraded ? result.score : null, is_correct: correct === null ? null : correct ? 1 : 0,
       answered_at: this.now().toISOString() });
-    if (result.isGraded && !correct) await new MistakeService(this.repositories).record(item.question,
+    const in_mistakes = result.isGraded && !correct;
+    if (in_mistakes) await new MistakeService(this.repositories).record(item.question,
       item.source_question_id, item.source_version, { study_record_id: record.id, answer, answered_at: record.answered_at, source_paper_id: record.source_paper_id, source_paper_name: record.source_paper_name, source_folder_id: record.source_folder_id });
-    return { ...record, answer, locked: true, correct_answer: 'options' in item.question
+    return { ...record, answer, locked: true, in_mistakes, correct_answer: 'options' in item.question
       ? item.question.options.filter(o => o.is_correct).map(o => o.id) : 'blanks' in item.question
         ? item.question.blanks.map(b => b.valid_answers) : item.question.reference_answer,
       analysis: item.question.explanation };

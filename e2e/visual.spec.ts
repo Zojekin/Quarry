@@ -183,6 +183,7 @@ for (const layout of layouts) {
     const completedRow = page.getByRole('row').filter({ hasText: '已完成' });
     await completedRow.getByRole('button', { name: '查看报告' }).click();
     await expect(page.locator('.result-hero')).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: '已加入错题本' })).toBeVisible();
     await capture('result');
     await button(page, '返回练习记录').click();
 

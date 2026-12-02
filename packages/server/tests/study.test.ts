@@ -38,19 +38,27 @@ describe('sessions, mistakes and analytics', () => {
     const question_id = first.question_order[0];
     const input = { question_id, answer: { kind: 'choice', option_ids: [] } };
     const wrong = await request(`/sessions/${first.id}/submit-question`, input);
-    expect(wrong).toMatchObject({ score: 0, locked: true, analysis: 'Secret analysis', correct_answer: [correct] });
+    expect(wrong).toMatchObject({ score: 0, locked: true, in_mistakes: true, analysis: 'Secret analysis', correct_answer: [correct] });
     await request(`/sessions/${first.id}/submit-question`, input, 409);
     const mistake = (await request('/mistakes'))[0];
     expect(mistake.source_question_id).toBe(q.id);
     await request(`/mistakes/${mistake.id}/mastery`, { mastery_status: 'mastered' }, 200, 'PUT');
-    await request(`/sessions/${first.id}/submit-question`, { ...input, attempt_index: 2 });
+    const reattempt = await request(`/sessions/${first.id}/submit-question`, { ...input, attempt_index: 2 });
     const merged = (await request('/mistakes'))[0];
     expect(merged).toMatchObject({ wrong_count: 2, mastery_status: 'reviewing' });
     expect(merged.history).toHaveLength(2);
     expect(await db.repositories.studySessions.listRecords(first.id)).toHaveLength(2);
     // Practice confirmations count even when the submitted answer is blank.
     expect((await request('/analytics/dashboard')).total_questions_answered).toBe(2);
-    await request(`/sessions/${first.id}/submit-question`, { question_id, attempt_index: 3, answer: { kind: 'choice', option_ids: [correct] } });
+    const fullScore = await request(`/sessions/${first.id}/submit-question`, { question_id, attempt_index: 3, answer: { kind: 'choice', option_ids: [correct] } });
+    expect(fullScore.in_mistakes).toBe(false);
+    const saved = await request(`/sessions/${first.id}`);
+    expect(saved.records).toMatchObject([
+      { id: wrong.id, in_mistakes: true },
+      { id: reattempt.id, in_mistakes: true },
+      { id: fullScore.id, in_mistakes: false },
+    ]);
+    expect(await request('/sessions')).toEqual(expect.arrayContaining([expect.objectContaining({ id: first.id, records: saved.records })]));
     expect(await request('/analytics/dashboard')).toMatchObject({ total_questions_answered: 3, deduplicated_questions_count: 1 });
     const review = await request('/mistakes/create-paper', { mastery_status: 'reviewing' }, 201);
     expect(review.sections[0].items[0]).toMatchObject({ source_question_id: q.id, source_version: 1 });
@@ -64,6 +72,7 @@ describe('sessions, mistakes and analytics', () => {
     await request(`/sessions/${session.id}/submit-exam`, {}, 409);
     vi.setSystemTime(new Date('2026-11-07T00:00:00Z'));
     await request(`/sessions/${session.id}/resume`, {});
+    expect((await request(`/sessions/${session.id}`)).records).toEqual([]);
     vi.setSystemTime(new Date('2026-11-07T00:01:00Z'));
     const result = await request(`/sessions/${session.id}/submit-exam`, { answers: [
       { question_id: session.question_order[0], answer: { kind: 'choice', option_ids: [correct] } }] });
@@ -71,6 +80,10 @@ describe('sessions, mistakes and analytics', () => {
     await request(`/sessions/${session.id}/submit-exam`, {}, 409);
     const saved = await request(`/sessions/${session.id}`);
     expect(saved).toMatchObject({ paused_duration_seconds: 30, effective_duration_seconds: 90, status: 'completed' });
+    expect(saved.records).toEqual(expect.arrayContaining([
+      expect.objectContaining({ question_id: session.question_order[0], in_mistakes: false }),
+      expect.objectContaining({ question_id: session.question_order[1], in_mistakes: true }),
+    ]));
     expect(saved.daily_metrics).toEqual([{ date: '2026-11-06', seconds: 45 }, { date: '2026-11-07', seconds: 45 }]);
     expect((await request('/analytics/dashboard')).daily_heatmap).toHaveLength(2);
   });
@@ -183,15 +196,18 @@ describe('sessions, mistakes and analytics', () => {
     expect(review.sections[0].items[0].question.tag_ids).toEqual([]);
     expect((await request(`/mistakes/${first.id}`)).question_snapshot.tag_ids).toEqual([tag.id]);
   });
-  it('supports manual subjective mistakes without auto grading', async () => {
-    const { paper } = await setup('subjective');
+  it.each(['subjective', 'free_fill_in_blank'])('supports manual %s mistakes without auto grading', async (type) => {
+    const { paper } = await setup(type);
     const session = await request('/sessions', { paper_id: paper.id, mode: 'practice' }, 201);
     const record = await request(`/sessions/${session.id}/submit-question`, { question_id: session.question_order[0], answer: { kind: 'text', value: 'My answer' } });
-    expect(record.score).toBeNull(); expect(await request('/mistakes')).toHaveLength(0);
+    expect(record).toMatchObject({ score: null, in_mistakes: false });
+    expect((await request(`/sessions/${session.id}`)).records).toMatchObject([{ id: record.id, in_mistakes: false }]);
+    expect(await request('/mistakes')).toHaveLength(0);
     const manual = await request('/mistakes', { session_id: session.id, study_record_id: record.id }, 201);
     expect(manual.wrong_count).toBe(1);
     await request('/mistakes', { session_id: session.id, study_record_id: record.id }, 201);
     expect((await request('/mistakes'))[0].wrong_count).toBe(1);
+    expect((await request(`/sessions/${session.id}`)).records).toMatchObject([{ id: record.id, in_mistakes: true }]);
   });
 });
 

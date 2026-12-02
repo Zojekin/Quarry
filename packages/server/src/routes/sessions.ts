@@ -4,7 +4,7 @@ import { body } from '../services/common.js';
 import { SessionService } from '../services/session.service.js';
 export function createSessionRoutes() {
   return new Hono<QuarryServerEnv>()
-    .get('/', async c => c.json({ success: true, data: await Promise.all((await c.get('repositories').studySessions.list()).map(r => new SessionService(c.get('repositories')).get(r.id))) }))
+    .get('/', async c => c.json({ success: true, data: await new SessionService(c.get('repositories')).list() }))
     .get('/:id', async c => c.json({ success: true, data: await new SessionService(c.get('repositories')).get(c.req.param('id')) }))
     .post('/', async c => { const input = await body(c); return c.json({ success: true,
       data: await c.get('withTransaction')(r => new SessionService(r).start(input)) }, 201); })

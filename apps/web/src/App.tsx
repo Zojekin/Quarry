@@ -568,6 +568,7 @@ function Workspace() {
                     id={route.id!}
                     navigation={navigation}
                     onBack={() => navigate({ page: "records" })}
+                    onChanged={refreshReview}
                   />
                 )}
                 {route.page === "mistakes" && (

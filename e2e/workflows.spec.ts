@@ -197,10 +197,13 @@ test('creates, studies, archives and recovers a real library', async ({ quarry }
     await expect(page.getByRole('radio', { name: /石灰岩/ })).toHaveClass(/chosen/);
     await button(page, '查看答案').click();
     await expect(page.getByRole('img', { name: '选错' })).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: '已加入错题本' })).toBeVisible();
     await button(page, '重新作答').click();
+    await expect(page.getByText('已加入错题本', { exact: true })).toHaveCount(0);
     await page.getByRole('radio', { name: /玄武岩/ }).click();
     await button(page, '查看答案').click();
     await expect(page.getByText('回答正确')).toBeVisible();
+    await expect(page.getByText('已加入错题本', { exact: true })).toHaveCount(0);
     await button(page, '结束练习').click();
     await confirmAction(page, /结束本次练习/);
     await expect(page.getByRole('heading', { name: paper })).toBeVisible();
@@ -323,6 +326,33 @@ test('creates, studies, archives and recovers a real library', async ({ quarry }
     await expect(page.getByLabel('岩石颜色')).toHaveValue('#336699');
     await assertPageHealthy(page);
   });
+});
+
+test('adds a manual exam answer to the mistake book from its report', async ({ quarry }) => {
+  const { page } = quarry;
+  const paper = await api<{ id: string }>(page, 'papers', {
+    name: '主观题考试',
+    sections: [{
+      title: '主观题', question_type: 'subjective', items: [{
+        question: { type: 'subjective', content: '解释岩石的形成', reference_answer: '岩浆冷却' },
+      }],
+    }],
+  });
+  const session = await api<{ id: string; question_order: string[] }>(
+    page, 'sessions', { paper_id: paper.id, mode: 'exam' },
+  );
+  await api(page, `sessions/${session.id}/submit-exam`, {
+    answers: [{ question_id: session.question_order[0], answer: { kind: 'text', value: '岩浆冷却凝固' } }],
+  });
+
+  await sidebar(page, '练习记录').click();
+  await button(page, '查看报告').click();
+  await button(page, '加入错题本').click();
+  await expect(page.getByRole('status').filter({ hasText: '已加入错题本' })).toBeVisible();
+  await expect(button(page, '加入错题本')).toHaveCount(0);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  const saved = await api<{ records: { in_mistakes: boolean }[] }>(page, `sessions/${session.id}`);
+  expect(saved.records).toMatchObject([{ in_mistakes: true }]);
 });
 
 test('trash scopes clearing and batch actions to the displayed category', async ({ quarry }) => {
