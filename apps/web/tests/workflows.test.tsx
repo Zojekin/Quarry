@@ -347,6 +347,133 @@ it("counts the latest question attempt once in the result score", async () => {
   await waitFor(() => expect(document.querySelector(".result-hero .score")?.textContent).toBe("3 / 6 分"));
 });
 
+const mistakeStudySession: Session = {
+  ...session,
+  items: [
+    ...session.items,
+    {
+      id: "i-manual",
+      source_question_id: null,
+      question: {
+        id: "q-manual",
+        version: 1,
+        owner_id: "p",
+        owner_type: "paper",
+        type: "subjective",
+        content: "Explain the answer",
+        reference_answer: "Use an example",
+        tag_ids: [],
+      },
+    },
+  ],
+};
+const wrongRecord: Session["records"][number] = {
+  id: "r-wrong",
+  question_id: "q",
+  attempt_index: 1,
+  score: 0,
+  is_correct: 0,
+  in_mistakes: true,
+  answer: { kind: "choice", option_ids: ["b"] },
+  answered_at: "",
+};
+const manualRecord: Session["records"][number] = {
+  id: "r-manual",
+  question_id: "q-manual",
+  attempt_index: 1,
+  score: null,
+  is_correct: null,
+  in_mistakes: false,
+  answer: { kind: "text", value: "An example" },
+  answered_at: "",
+};
+const manualMistake = {} as Mistake;
+
+it("shows a green inclusion status after a wrong auto-graded submission and clears it on redo", async () => {
+  vi.spyOn(client.sessions, "get").mockResolvedValue(session);
+  vi.spyOn(client.papers, "list").mockResolvedValue([]);
+  vi.spyOn(client.sessions, "saveDraft").mockResolvedValue(session);
+  vi.spyOn(client.sessions, "submitQuestion").mockResolvedValue(wrongRecord);
+  render(<Study id="s" navigate={() => {}} onRail={() => {}} />);
+
+  fireEvent.click(await screen.findByRole("radio", { name: /Beta/ }));
+  fireEvent.click(screen.getByRole("button", { name: /查看答案/ }));
+  const pill = await screen.findByText("已加入错题本");
+  expect(pill.className).toContain("var(--success-bg)");
+  expect(screen.queryByRole("button", { name: /加入错题本/ })).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  const redo = screen.getByRole<HTMLButtonElement>("button", { name: "重新作答" });
+  await waitFor(() => expect(redo.disabled).toBe(false));
+  fireEvent.click(redo);
+  expect(screen.queryByText("已加入错题本")).toBeNull();
+});
+
+it("updates manual inclusion in place, scopes errors to the current question and restores persisted status", async () => {
+  const loaded = { ...mistakeStudySession, current_index: 1, records: [manualRecord] };
+  const get = vi.spyOn(client.sessions, "get").mockResolvedValue(loaded);
+  vi.spyOn(client.papers, "list").mockResolvedValue([]);
+  vi.spyOn(client.sessions, "saveDraft").mockResolvedValue(loaded);
+  const pending = Promise.withResolvers<Mistake>();
+  const add = vi.spyOn(client.mistakes, "manual")
+    .mockRejectedValueOnce(new Error("收录失败，请重试"))
+    .mockReturnValueOnce(pending.promise);
+  const props = { id: "s", navigate: () => {}, onRail: () => {} };
+  const view = render(<Study {...props} />);
+
+  fireEvent.click(await screen.findByRole("button", { name: "加入错题本" }));
+  expect((await screen.findByRole("alert")).textContent).toBe("收录失败，请重试");
+  fireEvent.click(screen.getByRole("button", { name: "上一题" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "下一题" }));
+
+  const manual = screen.getByRole<HTMLButtonElement>("button", { name: "加入错题本" });
+  fireEvent.click(manual);
+  expect(manual.disabled).toBe(true);
+  expect(add).toHaveBeenLastCalledWith("s", manualRecord.id);
+  pending.resolve(manualMistake);
+  const pill = await screen.findByText("已加入错题本");
+  expect(pill.closest('[role="status"]')).toBeTruthy();
+  expect(pill.className).toContain("var(--success-bg)");
+  expect(screen.queryByRole("button", { name: /加入错题本/ })).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "上一题" }));
+  expect(screen.queryByText("已加入错题本")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "下一题" }));
+  expect(screen.getByText("已加入错题本")).toBeTruthy();
+  view.unmount();
+
+  get.mockResolvedValue({ ...loaded, records: [{ ...manualRecord, in_mistakes: true }] });
+  render(<Study {...props} />);
+  expect(await screen.findByText("已加入错题本")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "加入错题本" })).toBeNull();
+});
+
+it.each(["practice", "exam"] as const)("shows automatic and manual inclusion on the %s report", async (mode) => {
+  vi.spyOn(client.sessions, "get").mockResolvedValue({
+    ...mistakeStudySession, mode, status: "completed", records: [wrongRecord, manualRecord],
+  });
+  const pending = Promise.withResolvers<Mistake>();
+  const add = vi.spyOn(client.mistakes, "manual")
+    .mockRejectedValueOnce(new Error("收录失败，请重试"))
+    .mockReturnValueOnce(pending.promise);
+  render(<Result id="s" />);
+
+  const auto = await screen.findByText("已加入错题本");
+  expect(auto.className).toContain("var(--success-bg)");
+  const manual = screen.getByRole<HTMLButtonElement>("button", { name: "加入错题本" });
+  fireEvent.click(manual);
+  expect((await screen.findByRole("alert")).textContent).toBe("收录失败，请重试");
+  fireEvent.click(manual);
+  expect(manual.disabled).toBe(true);
+  expect(add).toHaveBeenLastCalledWith("s", manualRecord.id);
+  pending.resolve(manualMistake);
+  await waitFor(() => expect(screen.getAllByText("已加入错题本")).toHaveLength(2));
+  expect(screen.queryByRole("button", { name: /加入错题本/ })).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 it("auto-submits persisted exam drafts when the immutable deadline expires", async () => {
   const exam = {
     ...session,

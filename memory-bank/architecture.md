@@ -113,6 +113,7 @@
 - **标签**支持通过 `GET /api/tags?target_type=file|question` 按命名空间获取，只有 `include_usage=true` 时响应才附加 `usage_count`。计数包含回收站项目的现存关联。`PUT /api/tags/:id` 支持改名和修改颜色（`null` 为系统默认色）。`DELETE /api/tags/:id` 在仓储事务内利用 SQLite 外键级联删除标签关联，标签不存在时返回 404。
 - **附件**通过 `/api/attachments` 提供 multipart SHA-256 去重上传与流式读取。
 - **答题、错题与统计**：`/api/sessions`（`start`、`/:id/draft`、`/:id/submit-question`、`/:id/submit-exam`、`/:id/pause`、`/:id/resume`、`/:id/complete`）；`/api/mistakes`（多维 `types`/`source_paper_ids`/`folder_ids`/`tag_ids` 同维 OR 跨维 AND 过滤、掌握状态、`/create-paper`）；`/api/analytics/dashboard`
+- `GET /api/sessions/:id` 的作答记录包含 `in_mistakes`，按错题历史中的 `study_record_id` 匹配。会话列表共享一次错题历史读取，未完成的考试继续返回空的 `records`。提交练习单题时即时返回收录状态，练习和报告页使用 `POST /api/mistakes` 手动收录非判分作答并就地更新状态。
 - **回收站**通过 `GET /api/trash` 返回各实体的软删除行，题目附带 `parent_deleted`、`parent_name` 和 `question_type`。所属题库或套题的状态（含共用材料父题的所属资料）取自同一次仓储快照。`POST /api/trash/batch` 接受 `action`（`restore` 或 `purge`）及 `targets`（`{ entity, id }[]`），在一个事务内处理所列目标和适用子项。恢复沿用原删除批次，永久删除按子项优先顺序处理重叠子树。保留单项恢复、单项永久删除和全量清空接口。
 - **导入、导出与备份**使用 `/api/import/{preview,commit}`、`/api/export/{bank|paper}/:id`、`/api/export/folder/:id`（子树 `.quarry` ZIP 导出）和 `/api/backup/{create,restore}`。
 

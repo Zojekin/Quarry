@@ -150,6 +150,7 @@ test('restores dark mode before the app mounts and syncs the Windows caption col
     observer.observe(document, { attributes: true, attributeFilter: ['data-theme-mode'], subtree: true });
   });
   await sidebar.getByRole('button', { name: '首页' }).click();
+  await expect(page.getByRole('heading', { name: '学习热力图' })).toBeVisible();
   await page.reload();
   await expect(root).toHaveAttribute('data-theme-mode', 'dark');
   expect(await page.evaluate(() => Reflect.get(window, '__quarryFirstTheme'))).toEqual({

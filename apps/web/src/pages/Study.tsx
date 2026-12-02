@@ -340,7 +340,38 @@ type CheckedState = {
   recordId: string;
   correct: boolean | null;
   answer: StudyAnswer;
+  inMistakes: boolean;
 };
+
+function MistakeInclusion({
+  inMistakes,
+  canAdd,
+  busy,
+  onAdd,
+}: {
+  inMistakes: boolean;
+  canAdd: boolean;
+  busy: boolean;
+  onAdd: () => void;
+}) {
+  if (!inMistakes && !canAdd) return null;
+  return (
+    <>
+      <div role="status" className={inMistakes ? undefined : "sr-only"}>
+        {inMistakes && <StatusPill state="completed">已加入错题本</StatusPill>}
+      </div>
+      {!inMistakes && (
+        <Button variant="ghost" size="sm" disabled={busy} onClick={onAdd}>
+          加入错题本
+        </Button>
+      )}
+    </>
+  );
+}
+
+function isManualQuestion(type: QuestionView["type"]) {
+  return type === "subjective" || type === "free_fill_in_blank";
+}
 
 export function Study({
   id,
@@ -412,6 +443,7 @@ export function Study({
     draftFailedRef.current = null;
     failedDraftsRef.current.clear();
     failedIndexRef.current = null;
+    setMessage("");
     setDraftError("");
     if (loadedSession.status === "completed") {
       navigate({ page: "result", id: loadedSession.id });
@@ -462,6 +494,7 @@ export function Study({
         recordId: r.id,
         correct: graded ? (r.score ?? 0) >= maxScore : null,
         answer: r.answer,
+        inMistakes: r.in_mistakes ?? false,
       };
     }
     setAttemptCounts(initAttempts);
@@ -670,6 +703,7 @@ export function Study({
       sessionRef.current?.status !== "in_progress"
     )
       return;
+    setMessage("");
     setIndex(nextIndex);
     queueDraft(nextIndex);
   }
@@ -714,6 +748,7 @@ export function Study({
           recordId: record.id,
           correct: graded ? (record.score ?? 0) >= maxScore : null,
           answer: record.answer ?? answer,
+          inMistakes: record.in_mistakes ?? false,
         },
       }));
     };
@@ -778,6 +813,7 @@ export function Study({
       sessionRef.current?.status !== "in_progress"
     )
       return;
+    setMessage("");
     setChecked((prev) => {
       const next = { ...prev };
       delete next[currentQuestion.id];
@@ -787,7 +823,7 @@ export function Study({
     updateAnswer(currentQuestion, reset);
   }
 
-  async function addMistake(recordId: string) {
+  async function addMistake(questionId: string, recordId: string) {
     if (
       !session ||
       sessionRef.current?.status !== "in_progress" ||
@@ -796,9 +832,14 @@ export function Study({
       return;
     busyRef.current = true;
     setBusy(true);
+    setMessage("");
     try {
       await client.mistakes.manual(session.id, recordId);
-      setMessage("已主动收入错题本。");
+      setChecked((prev) => {
+        const record = prev[questionId];
+        if (record?.recordId !== recordId) return prev;
+        return { ...prev, [questionId]: { ...record, inMistakes: true } };
+      });
       onSubmitted?.();
     } catch (e) {
       setMessage(errorMessage(e));
@@ -1222,10 +1263,6 @@ export function Study({
     );
   }
 
-  const canManualMistake =
-    currentQuestion &&
-    ["subjective", "free_fill_in_blank"].includes(currentQuestion.type);
-
   const reference = currentQuestion ? referenceText(currentQuestion) : undefined;
 
   return (
@@ -1311,16 +1348,14 @@ export function Study({
                         ? `回答正确 · +${currentCheck.score ?? 0} 分`
                         : `本题得分 ${currentCheck.score ?? 0} / ${currentQuestion.max_score} 分`}
                   </StatusPill>
-                  {canManualMistake && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => void addMistake(currentCheck.recordId)}
-                    >
-                      加入错题本
-                    </Button>
-                  )}
+                  <MistakeInclusion
+                    inMistakes={currentCheck.inMistakes}
+                    canAdd={isManualQuestion(currentQuestion.type)}
+                    busy={busy}
+                    onAdd={() =>
+                      void addMistake(currentQuestion.id, currentCheck.recordId)
+                    }
+                  />
                 </div>
                 <div className="space-y-1">
                   <span className="font-semibold text-primary">参考答案：</span>
@@ -1418,13 +1453,44 @@ export function Result({
   id,
   navigation,
   onBack,
+  onChanged,
 }: {
   id: string;
   navigation?: NavigationProps;
   onBack?: () => void;
+  onChanged?: () => void;
 }) {
-  const { data, error } = useLoad(() => client.sessions.get(id), [id]);
+  const { data, setData, error } = useLoad(() => client.sessions.get(id), [id]);
   const [filter, setFilter] = useState<"all" | "missed" | "unanswered">("all");
+  const [manualAdds, setManualAdds] = useState<
+    Record<string, { pending: boolean; error: string }>
+  >({});
+
+  async function addMistake(recordId: string) {
+    setManualAdds((prev) => ({
+      ...prev,
+      [recordId]: { pending: true, error: "" },
+    }));
+    let error = "";
+    try {
+      await client.mistakes.manual(id, recordId);
+      setData((current) => {
+        if (current?.id !== id) return current;
+        return {
+          ...current,
+          records: current.records.map((record) =>
+            record.id === recordId ? { ...record, in_mistakes: true } : record,
+          ),
+        };
+      });
+    } catch (e) {
+      error = errorMessage(e);
+      return;
+    } finally {
+      setManualAdds((prev) => ({ ...prev, [recordId]: { pending: false, error } }));
+    }
+    onChanged?.();
+  }
 
   const records = useMemo(() => {
     const map = new Map<string, RecordView>();
@@ -1524,6 +1590,7 @@ export function Result({
               const score = r?.score ?? 0;
               const full = graded && score >= maxScore;
               const refText = referenceText(q);
+              const manualAdd = r && manualAdds[r.id];
 
               return (
                 <Card key={item.id} className="p-5">
@@ -1534,24 +1601,42 @@ export function Result({
                       </Badge>
                       <span>{types.find((t) => t.id === q.type)?.name ?? q.type}</span>
                     </div>
-                    <StatusPill
-                      state={
-                        !r
-                          ? "disabled"
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusPill
+                        state={
+                          !r
+                            ? "disabled"
+                            : !graded
+                              ? "in_progress"
+                              : full
+                                ? "completed"
+                                : "disabled"
+                        }
+                      >
+                        {!r
+                          ? "未作答"
                           : !graded
-                            ? "in_progress"
-                            : full
-                              ? "completed"
-                              : "disabled"
-                      }
-                    >
-                      {!r
-                        ? "未作答"
-                        : !graded
-                          ? "非自动判分"
-                          : `得分 ${score} / ${maxScore}`}
-                    </StatusPill>
+                            ? "非自动判分"
+                            : `得分 ${score} / ${maxScore}`}
+                      </StatusPill>
+                      {r && (
+                        <MistakeInclusion
+                          inMistakes={r.in_mistakes ?? false}
+                          canAdd={
+                            isManualQuestion(q.type) &&
+                            (data.mode === "practice" || hasAnswer(r.answer))
+                          }
+                          busy={manualAdd?.pending ?? false}
+                          onAdd={() => void addMistake(r.id)}
+                        />
+                      )}
+                    </div>
                   </div>
+                  {manualAdd?.error && (
+                    <div className="mb-3">
+                      <Notice error={manualAdd.error} loading={false} />
+                    </div>
+                  )}
                   <div className="question-stem mb-3 [--question-size-offset:-2px] font-serif leading-[1.75] font-normal text-foreground">
                     <Markdown text={q.content} />
                   </div>

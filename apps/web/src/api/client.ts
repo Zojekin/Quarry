@@ -66,6 +66,7 @@ export interface RecordView {
   answer: StudyAnswer;
   score: number | null;
   is_correct: number | null;
+  in_mistakes?: boolean;
   answered_at: string;
 }
 export interface SubmitQuestionResult extends RecordView {
