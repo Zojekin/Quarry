@@ -639,6 +639,7 @@ it("does not trigger checkCurrent when Enter is pressed on a focused radio optio
   vi.spyOn(client.sessions, "get").mockResolvedValue(session);
   vi.spyOn(client.papers, "list").mockResolvedValue([]);
   vi.spyOn(client.sessions, "saveDraft").mockResolvedValue(session);
+  const addListener = vi.spyOn(window, "addEventListener");
   const submitQuestion = vi
     .spyOn(client.sessions, "submitQuestion")
     .mockResolvedValue({
@@ -653,6 +654,10 @@ it("does not trigger checkCurrent when Enter is pressed on a focused radio optio
 
   render(<Study id="s" navigate={() => {}} onRail={() => {}} />);
   const alpha = await screen.findByRole("radio", { name: /Alpha/ });
+  // Wait for Study's passive keydown effect to attach after session hydration before dispatching Enter.
+  await waitFor(() =>
+    expect(addListener).toHaveBeenCalledWith("keydown", expect.any(Function)),
+  );
   alpha.focus();
   fireEvent.keyDown(alpha, { key: "Enter", bubbles: true });
   expect(submitQuestion).not.toHaveBeenCalled();
